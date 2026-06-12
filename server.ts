@@ -122,6 +122,51 @@ interface ActiveRoom {
 }
 const activeRooms: Record<string, ActiveRoom> = {};
 
+// Map to track active user socket mappings: userId -> socketId
+const userSockets = new Map<string, string>();
+
+function getOnlineUsers() {
+  const store = db.get();
+  const rawOnline = store.users.filter(u => u.status === 'online' && !u.id.startsWith('usr_bot_'));
+  
+  // Find who is in game
+  const inGameUserIds = new Set<string>();
+  Object.values(activeRooms).forEach(active => {
+    if (active.config.status === 'playing') {
+      active.config.players.forEach(p => inGameUserIds.add(p.id));
+    }
+  });
+
+  // Find who is in matchmaking queue
+  const queueUserIds = new Set(matchmakingQueue.map(q => q.player.id));
+
+  return rawOnline.map(u => {
+    let state: 'online' | 'in_game' | 'searching' = 'online';
+    if (inGameUserIds.has(u.id)) {
+      state = 'in_game';
+    } else if (queueUserIds.has(u.id)) {
+      state = 'searching';
+    }
+    return {
+      id: u.id,
+      nickname: u.nickname,
+      avatar: u.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(u.nickname)}`,
+      status: state
+    };
+  });
+}
+
+function broadcastLobbyState() {
+  const store = db.get();
+  const onlineUsers = getOnlineUsers();
+  io.to('global_lobby').emit('lobby:stats', {
+    onlineCount: store.users.filter(u => u.status === 'online').length,
+    queueCount: matchmakingQueue.length,
+    activeGames: Object.keys(activeRooms).length
+  });
+  io.to('global_lobby').emit('lobby:online_users', onlineUsers);
+}
+
 // Helper: Generate Nickname list
 const ADJECTIVES = ['Shadow', 'Pixel', 'Lucky', 'Dark', 'Thunder', 'Neon', 'Cosmic', 'Solar', 'Cyber', 'Frost', 'Iron', 'Ghost'];
 const NOUNS = ['Fox', 'Wolf', 'Tiger', 'Knight', 'Cat', 'Raptor', 'Viper', 'Shaman', 'Titan', 'Specter', 'Ninja', 'Reaper'];
@@ -174,7 +219,14 @@ app.get('/api/leaderboard', (req, res) => {
       if (b.wins !== a.wins) return b.wins - a.wins;
       return b.winRate - a.winRate;
     })
-    .slice(0, 50); // top 50
+    .slice(0, 50)
+    .map(stat => {
+      const u = store.users.find(usr => usr.id === stat.userId);
+      return {
+        ...stat,
+        avatar: u ? u.avatar : `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(stat.nickname)}`
+      };
+    });
   res.json(list);
 });
 
@@ -695,27 +747,30 @@ io.on('connection', (socket) => {
   console.log(`Socket connected: ${socket.id}`);
 
   // Socket: Join Public Global Lobby
-  socket.on('lobby:join', (data: { nickname: string }) => {
+  socket.on('lobby:join', (data: { nickname: string, avatar?: string }) => {
     const user = getOrCreateUser(data.nickname);
     currentUserId = user.id;
     currentUserNickname = user.nickname;
     
+    // Set user socket mapping
+    userSockets.set(user.id, socket.id);
+
     // Set status online
     const store = db.get();
     const userDb = store.users.find(u => u.id === user.id);
     if (userDb) {
       userDb.status = 'online';
+      if (data.avatar) {
+        userDb.avatar = data.avatar;
+        user.avatar = data.avatar;
+      }
       db.save();
     }
 
     socket.join('global_lobby');
     
-    // Broadcast stats
-    io.to('global_lobby').emit('lobby:stats', {
-      onlineCount: store.users.filter(u => u.status === 'online').length,
-      queueCount: matchmakingQueue.length,
-      activeGames: Object.keys(activeRooms).length
-    });
+    // Broadcast stats & online list
+    broadcastLobbyState();
   });
 
   // Socket: Friends System Actions
@@ -776,11 +831,7 @@ io.on('connection', (socket) => {
     console.log(`Player added to matchmaking queue: ${user.nickname}. Current queue: ${matchmakingQueue.length}`);
     
     // Notify clients of queue updates
-    io.to('global_lobby').emit('lobby:stats', {
-      onlineCount: db.get().users.filter(u => u.status === 'online').length,
-      queueCount: matchmakingQueue.length,
-      activeGames: Object.keys(activeRooms).length
-    });
+    broadcastLobbyState();
 
     // Check matchmaking
     if (matchmakingQueue.length >= 2) {
@@ -860,11 +911,7 @@ io.on('connection', (socket) => {
     matchmakingQueue = matchmakingQueue.filter(pq => pq.player.nickname.toLowerCase() !== data.nickname.toLowerCase());
     console.log(`Player left matchmaking queue: ${data.nickname}. Current queue: ${matchmakingQueue.length}`);
     
-    io.to('global_lobby').emit('lobby:stats', {
-      onlineCount: db.get().users.filter(u => u.status === 'online').length,
-      queueCount: matchmakingQueue.length,
-      activeGames: Object.keys(activeRooms).length
-    });
+    broadcastLobbyState();
   });
 
   // Socket: Create Private Room
@@ -918,11 +965,88 @@ io.on('connection', (socket) => {
 
     socket.emit('room:created', createdRoom);
 
-    io.to('global_lobby').emit('lobby:stats', {
-      onlineCount: store.users.filter(u => u.status === 'online').length,
-      queueCount: matchmakingQueue.length,
-      activeGames: Object.keys(activeRooms).length
+    broadcastLobbyState();
+  });
+
+  // Socket: Send Room Invitation
+  socket.on('room:invite_send', (data: { targetUserId: string }) => {
+    if (!currentUserId || !currentUserNickname) return;
+    const store = db.get();
+    
+    // Create Private Room Code & active room (same as room:create)
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    const numPart = Math.floor(100 + Math.random() * 900);
+    const code = alphabet[Math.floor(Math.random() * 26)] + alphabet[Math.floor(Math.random() * 26)] + 'X' + numPart;
+    const roomId = 'rm_' + Math.random().toString(36).substr(2, 9);
+
+    store.rooms.push({
+      id: roomId,
+      code,
+      status: 'waiting',
+      createdAt: new Date().toISOString()
     });
+
+    store.roomPlayers.push({
+      id: 'rp_' + Math.random().toString(36).substr(2, 9),
+      roomId,
+      userId: currentUserId,
+      role: 'player'
+    });
+    db.save();
+
+    const user = getOrCreateUser(currentUserNickname);
+    const createdRoom: Room = {
+      id: roomId,
+      code,
+      status: 'waiting',
+      players: [user],
+      spectators: [],
+      game: null,
+      messages: [],
+      createdAt: new Date().toISOString()
+    };
+
+    activeRooms[roomId] = {
+      config: createdRoom,
+      reconnectTimers: {},
+      typingPlayers: new Set()
+    };
+
+    currentRoomId = roomId;
+    socket.join(roomId);
+
+    // Let sender know they successfully created the room locally
+    socket.emit('room:created', createdRoom);
+
+    // Locate the socket ID of the target invited user
+    const targetSocketId = userSockets.get(data.targetUserId);
+    if (targetSocketId) {
+      io.to(targetSocketId).emit('room:invite_received', {
+        roomId,
+        code,
+        sender: user
+      });
+    }
+
+    broadcastLobbyState();
+  });
+
+  // Socket: Decline Room Invitation
+  socket.on('room:invite_decline', (data: { roomId: string }) => {
+    if (!currentUserNickname) return;
+    const active = activeRooms[data.roomId];
+    if (active) {
+      // Find the first player (the host who sent other invitation)
+      const host = active.config.players[0];
+      if (host) {
+        const hostSocketId = userSockets.get(host.id);
+        if (hostSocketId) {
+          io.to(hostSocketId).emit('room:invite_declined', {
+            message: `Challenge declined by ${currentUserNickname}.`
+          });
+        }
+      }
+    }
   });
 
   // Socket: Create Bot Match (Solo Practice)
@@ -1538,6 +1662,11 @@ io.on('connection', (socket) => {
     // Remove player from matchmaking if they were in queue
     matchmakingQueue = matchmakingQueue.filter(pq => pq.socketId !== socket.id);
 
+    // Track user socket
+    if (currentUserId) {
+      userSockets.delete(currentUserId);
+    }
+
     // Track user statistics online/offline status
     if (currentUserId) {
       const store = db.get();
@@ -1547,6 +1676,9 @@ io.on('connection', (socket) => {
         db.save();
       }
     }
+
+    // Broadcast updated online presence immediately
+    broadcastLobbyState();
 
     // Handle rooms disconnection reconnection buffer (60 seconds)
     Object.entries(activeRooms).forEach(([roomId, active]) => {
@@ -1631,11 +1763,7 @@ io.on('connection', (socket) => {
       }
     });
 
-    io.to('global_lobby').emit('lobby:stats', {
-      onlineCount: db.get().users.filter(u => u.status === 'online').length,
-      queueCount: matchmakingQueue.length,
-      activeGames: Object.keys(activeRooms).length
-    });
+    broadcastLobbyState();
   });
 });
 

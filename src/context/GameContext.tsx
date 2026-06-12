@@ -6,7 +6,8 @@ import { playSound, getMuteState, setMuteState } from '../utils/audio.js';
 interface GameContextProps {
   socket: Socket | null;
   nickname: string;
-  setAndPersistNickname: (name: string) => void;
+  avatar: string;
+  setAndPersistNickname: (name: string, customAvatar?: string) => void;
   generateRandomNickname: () => Promise<string>;
   lobbyStats: { onlineCount: number; queueCount: number; activeGames: number };
   currentRoom: Room | null;
@@ -32,6 +33,13 @@ interface GameContextProps {
   mute: boolean;
   toggleMute: () => void;
   recentBanners: Array<{id: string, name: string, desc: string}>;
+  onlineUsers: Player[];
+  incomingInvite: { roomId: string; code: string; sender: Player } | null;
+  acceptInvite: () => void;
+  declineInvite: () => void;
+  invitePlayer: (targetUserId: string) => void;
+  inviteDeclinedFeedback: string | null;
+  setInviteDeclinedFeedback: (val: string | null) => void;
 }
 
 const GameContext = createContext<GameContextProps | undefined>(undefined);
@@ -50,6 +58,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [nickname, setNickname] = useState<string>(() => {
     return localStorage.getItem('tictaclive_nickname') || '';
   });
+  const [avatar, setAvatar] = useState<string>(() => {
+    return localStorage.getItem('tictaclive_avatar') || '';
+  });
   const [lobbyStats, setLobbyStats] = useState({ onlineCount: 0, queueCount: 0, activeGames: 0 });
   const [currentRoom, setCurrentRoom] = useState<Room | null>(null);
   const [mySymbol, setMySymbol] = useState<'X' | 'O' | 'spectator'>('spectator');
@@ -60,6 +71,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [achievementsBanner, setAchievementsBanner] = useState<{ name: string; desc: string } | null>(null);
   const [recentBanners, setRecentBanners] = useState<Array<{id: string, name: string, desc: string}>>([]);
   const [mute, setMute] = useState(() => localStorage.getItem('tictaclive_mute') === 'true');
+  const [onlineUsers, setOnlineUsers] = useState<Player[]>([]);
+  const [incomingInvite, setIncomingInvite] = useState<{ roomId: string; code: string; sender: Player } | null>(null);
+  const [inviteDeclinedFeedback, setInviteDeclinedFeedback] = useState<string | null>(null);
 
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -83,8 +97,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     socketInstance.on('connect', () => {
       console.log('Client connected to real-time server:', socketInstance.id);
-      if (nickname) {
-        socketInstance.emit('lobby:join', { nickname });
+      const savedNick = localStorage.getItem('tictaclive_nickname') || '';
+      const savedAvatar = localStorage.getItem('tictaclive_avatar') || '';
+      if (savedNick) {
+        socketInstance.emit('lobby:join', { nickname: savedNick, avatar: savedAvatar });
       }
     });
 
@@ -179,6 +195,21 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       alert(data.message);
     });
 
+    socketInstance.on('lobby:online_users', (usersList: Player[]) => {
+      setOnlineUsers(usersList);
+    });
+
+    socketInstance.on('room:invite_received', (invite: { roomId: string; code: string; sender: Player }) => {
+      setIncomingInvite(invite);
+    });
+
+    socketInstance.on('room:invite_declined', (data: { message: string }) => {
+      setInviteDeclinedFeedback(data.message);
+      setTimeout(() => {
+        setInviteDeclinedFeedback(null);
+      }, 4000);
+    });
+
     return () => {
       socketInstance.disconnect();
     };
@@ -203,12 +234,20 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [currentRoom, nickname]);
 
-  const setAndPersistNickname = (name: string) => {
+  const setAndPersistNickname = (name: string, customAvatar?: string) => {
     const trimmed = name.trim();
     setNickname(trimmed);
     localStorage.setItem('tictaclive_nickname', trimmed);
+    
+    let avatarToUse = customAvatar;
+    if (!avatarToUse) {
+      avatarToUse = localStorage.getItem('tictaclive_avatar') || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(trimmed)}`;
+    }
+    setAvatar(avatarToUse);
+    localStorage.setItem('tictaclive_avatar', avatarToUse);
+
     if (socket && trimmed) {
-      socket.emit('lobby:join', { nickname: trimmed });
+      socket.emit('lobby:join', { nickname: trimmed, avatar: avatarToUse });
     }
   };
 
@@ -315,11 +354,30 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAchievementsBanner(null);
   };
 
+  const invitePlayer = (targetUserId: string) => {
+    if (!socket || !nickname) return;
+    socket.emit('room:invite_send', { targetUserId });
+  };
+
+  const acceptInvite = () => {
+    if (!incomingInvite) return;
+    joinPrivateRoom(incomingInvite.code);
+    setIncomingInvite(null);
+  };
+
+  const declineInvite = () => {
+    if (incomingInvite && socket) {
+      socket.emit('room:invite_decline', { roomId: incomingInvite.roomId });
+    }
+    setIncomingInvite(null);
+  };
+
   return (
     <GameContext.Provider
       value={{
         socket,
         nickname,
+        avatar,
         setAndPersistNickname,
         generateRandomNickname,
         lobbyStats,
@@ -345,7 +403,14 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         closeAchievementBanner,
         mute,
         toggleMute,
-        recentBanners
+        recentBanners,
+        onlineUsers,
+        incomingInvite,
+        acceptInvite,
+        declineInvite,
+        invitePlayer,
+        inviteDeclinedFeedback,
+        setInviteDeclinedFeedback
       }}
     >
       {children}

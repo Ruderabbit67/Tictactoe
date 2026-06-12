@@ -228,10 +228,10 @@ export default function Room() {
                 {playerX ? (
                   <>
                     <img 
-                      src={`https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(playerX.nickname)}`}
+                      src={playerX.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(playerX.nickname)}`}
                       alt="Player X Avatar" 
                       referrerPolicy="no-referrer"
-                      className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-800 flex-shrink-0"
+                      className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-800 flex-shrink-0 bg-slate-900"
                     />
                     <div className="min-w-0 flex-grow">
                       <p className="text-xs text-indigo-400 font-mono tracking-widest uppercase font-bold flex items-center justify-between">
@@ -267,10 +267,10 @@ export default function Room() {
                 {playerO ? (
                   <>
                     <img 
-                      src={`https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(playerO.nickname)}`}
+                      src={playerO.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(playerO.nickname)}`}
                       alt="Player O Avatar" 
                       referrerPolicy="no-referrer"
-                      className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-800 flex-shrink-0"
+                      className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-800 flex-shrink-0 bg-slate-900"
                     />
                     <div className="min-w-0 flex-grow">
                       <p className="text-xs text-cyan-400 font-mono tracking-widest uppercase font-bold flex items-center justify-between">
