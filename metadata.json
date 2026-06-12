@@ -1,0 +1,6 @@
+{
+  "name": "TicTacLive",
+  "description": "Play Anyone. Anytime. A real-time multiplayer Tic-Tac-Toe platform with match replay, global lobby, in-game chat, and achievements.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
